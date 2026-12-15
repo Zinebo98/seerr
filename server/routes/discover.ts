@@ -138,6 +138,13 @@ discoverRoutes.get('/movies', async (req, res, next) => {
       primaryReleaseDateLte: explicitLte,
     });
 
+    const effectiveVoteCountGte =
+      query.voteCountGte ??
+      (query.sortBy === 'vote_average.desc' ||
+      query.sortBy === 'vote_average.asc'
+        ? '300'
+        : undefined);
+
     const data = await tmdb.getDiscoverMovies({
       page: Number(query.page),
       sortBy: query.sortBy,
@@ -158,7 +165,7 @@ discoverRoutes.get('/movies', async (req, res, next) => {
       withRuntimeLte: query.withRuntimeLte,
       voteAverageGte: query.voteAverageGte,
       voteAverageLte: query.voteAverageLte,
-      voteCountGte: query.voteCountGte,
+      voteCountGte: effectiveVoteCountGte,
       voteCountLte: query.voteCountLte,
       watchProviders: query.watchProviders,
       watchRegion: query.watchRegion,
@@ -379,6 +386,10 @@ discoverRoutes.get<{ studioId: string }>(
         primaryReleaseDateLte: explicitLte,
       });
 
+      const isRatingSort =
+        query.sortBy === 'vote_average.desc' ||
+        query.sortBy === 'vote_average.asc';
+
       const fetchMovies = () =>
         tmdb.getDiscoverMovies({
           page: pageNum,
@@ -400,7 +411,8 @@ discoverRoutes.get<{ studioId: string }>(
           withRuntimeLte: query.withRuntimeLte,
           voteAverageGte: query.voteAverageGte,
           voteAverageLte: query.voteAverageLte,
-          voteCountGte: query.voteCountGte,
+          voteCountGte:
+            query.voteCountGte ?? (isRatingSort ? '150' : undefined),
           voteCountLte: query.voteCountLte,
           watchProviders: query.watchProviders,
           watchRegion: query.watchRegion,
@@ -433,7 +445,7 @@ discoverRoutes.get<{ studioId: string }>(
           withRuntimeLte: query.withRuntimeLte,
           voteAverageGte: query.voteAverageGte,
           voteAverageLte: query.voteAverageLte,
-          voteCountGte: query.voteCountGte,
+          voteCountGte: query.voteCountGte ?? (isRatingSort ? '50' : undefined),
           voteCountLte: query.voteCountLte,
           watchProviders: query.watchProviders,
           watchRegion: query.watchRegion,
@@ -651,6 +663,12 @@ discoverRoutes.get('/tv', async (req, res, next) => {
     const query = TvApiQuerySchema.parse(req.query);
     const keywords = query.keywords;
     const excludeKeywords = query.excludeKeywords;
+    const effectiveTvVoteCountGte =
+      query.voteCountGte ??
+      (query.sortBy === 'vote_average.desc' ||
+      query.sortBy === 'vote_average.asc'
+        ? '100'
+        : undefined);
     const data = await tmdb.getDiscoverTv({
       page: Number(query.page),
       sortBy: query.sortBy,
@@ -670,7 +688,7 @@ discoverRoutes.get('/tv', async (req, res, next) => {
       withRuntimeLte: query.withRuntimeLte,
       voteAverageGte: query.voteAverageGte,
       voteAverageLte: query.voteAverageLte,
-      voteCountGte: query.voteCountGte,
+      voteCountGte: effectiveTvVoteCountGte,
       voteCountLte: query.voteCountLte,
       watchProviders: query.watchProviders,
       watchRegion: query.watchRegion,

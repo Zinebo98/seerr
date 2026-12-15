@@ -128,16 +128,12 @@ const DiscoverCollections = () => {
       return `/api/v1/discover/collections?${params.toString()}`;
     },
     {
-      initialSize: 1,
+      initialSize: 3,
       revalidateFirstPage: false,
       revalidateOnFocus: false,
       dedupingInterval: 30000,
     }
   );
-
-  if (error) {
-    return <ErrorPage statusCode={500} />;
-  }
 
   const seenIds = new Set<number>();
   const titles: CollectionResult[] = [];
@@ -169,6 +165,36 @@ const DiscoverCollections = () => {
       setSize((s) => s + 1);
     }
   };
+
+  // Auto-fill tall/ultrawide screens if content hasn't overflowed the viewport yet
+  useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      isLoadingInitialData ||
+      isLoadingMore ||
+      isReachingEnd ||
+      size >= 8
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (document.documentElement.scrollHeight <= window.innerHeight + 150) {
+        setSize((s) => s + 1);
+      }
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [
+    titles.length,
+    isLoadingInitialData,
+    isLoadingMore,
+    isReachingEnd,
+    size,
+    setSize,
+  ]);
+
+  if (error && titles.length === 0) {
+    return <ErrorPage statusCode={500} />;
+  }
 
   return (
     <>
