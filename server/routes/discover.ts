@@ -13,6 +13,17 @@ import type {
   GenreSliderItem,
   WatchlistResponse,
 } from '@server/interfaces/api/discoverInterfaces';
+import {
+  buildMovieReleaseParams,
+  CURATED_COLLECTION_IDS,
+  filterTrendingItems,
+  getReleaseFilterFromRequest,
+  getTodayYMD,
+  mapMovieGenresToTv,
+  mapMovieSortToTv,
+  setNoCacheDiscoverHeaders,
+  STUDIO_TV_COMPANIES,
+} from '@server/lib/releaseFilter';
 import { getSettings } from '@server/lib/settings';
 import logger from '@server/logger';
 import { mapProductionCompany } from '@server/models/Movie';
@@ -62,6 +73,11 @@ export const createTmdbWithBlocklistSettings = (): TheMovieDb => {
 
 const discoverRoutes = Router();
 
+discoverRoutes.use((_req, res, next) => {
+  setNoCacheDiscoverHeaders(res);
+  next();
+});
+
 const QueryFilterOptions = z.object({
   page: z.coerce.string().optional(),
   primaryReleaseDateGte: z.coerce.string().optional(),
@@ -110,6 +126,18 @@ discoverRoutes.get('/movies', async (req, res, next) => {
     const keywords = query.keywords;
     const excludeKeywords = query.excludeKeywords;
 
+    const releaseFilter = getReleaseFilterFromRequest(req);
+    const explicitLte = query.primaryReleaseDateLte
+      ? new Date(query.primaryReleaseDateLte).toISOString().split('T')[0]
+      : undefined;
+    const explicitGte = query.primaryReleaseDateGte
+      ? new Date(query.primaryReleaseDateGte).toISOString().split('T')[0]
+      : undefined;
+    const releaseParams = buildMovieReleaseParams(releaseFilter, {
+      primaryReleaseDateGte: explicitGte,
+      primaryReleaseDateLte: explicitLte,
+    });
+
     const data = await tmdb.getDiscoverMovies({
       page: Number(query.page),
       sortBy: query.sortBy,
@@ -117,12 +145,13 @@ discoverRoutes.get('/movies', async (req, res, next) => {
       originalLanguage: query.language,
       genre: query.genre,
       studio: query.studio,
-      primaryReleaseDateLte: query.primaryReleaseDateLte
-        ? new Date(query.primaryReleaseDateLte).toISOString().split('T')[0]
-        : undefined,
-      primaryReleaseDateGte: query.primaryReleaseDateGte
-        ? new Date(query.primaryReleaseDateGte).toISOString().split('T')[0]
-        : undefined,
+      primaryReleaseDateLte:
+        explicitLte ?? releaseParams.primaryReleaseDateLte,
+      primaryReleaseDateGte:
+        explicitGte ?? releaseParams.primaryReleaseDateGte,
+      releaseDateGte: releaseParams.releaseDateGte,
+      releaseDateLte: releaseParams.releaseDateLte,
+      withReleaseType: releaseParams.withReleaseType,
       keywords,
       excludeKeywords,
       withRuntimeGte: query.withRuntimeGte,
@@ -206,10 +235,14 @@ discoverRoutes.get<{ language: string }>(
         return next({ status: 404, message: 'Language not found.' });
       }
 
+      const releaseFilter = getReleaseFilterFromRequest(req);
+      const releaseParams = buildMovieReleaseParams(releaseFilter);
+
       const data = await tmdb.getDiscoverMovies({
         page: Number(req.query.page),
         language: (req.query.language as string) ?? req.locale,
         originalLanguage: req.params.language,
+        ...releaseParams,
       });
 
       const media = await Media.getRelatedMedia(
@@ -268,10 +301,14 @@ discoverRoutes.get<{ genreId: string }>(
         return next({ status: 404, message: 'Genre not found.' });
       }
 
+      const releaseFilter = getReleaseFilterFromRequest(req);
+      const releaseParams = buildMovieReleaseParams(releaseFilter);
+
       const data = await tmdb.getDiscoverMovies({
         page: Number(req.query.page),
         language: (req.query.language as string) ?? req.locale,
         genre: req.params.genreId as string,
+        ...releaseParams,
       });
 
       const media = await Media.getRelatedMedia(
@@ -315,50 +352,242 @@ discoverRoutes.get<{ genreId: string }>(
 discoverRoutes.get<{ studioId: string }>(
   '/movies/studio/:studioId',
   async (req, res, next) => {
-    const tmdb = new TheMovieDb();
+    const tmdb = createTmdbWithRegionLanguage(req.user);
 
     try {
-      const studio = await tmdb.getStudio(Number(req.params.studioId));
+      const studioIdNum = Number(req.params.studioId);
+      const studio = await tmdb.getStudio(studioIdNum);
+      const query = MovieApiQuerySchema.parse(req.query);
+      const mediaTypeParam = (
+        typeof req.query.mediaType === 'string' ? req.query.mediaType : 'all'
+      ) as 'all' | 'movie' | 'tv';
+      const mediaType: 'all' | 'movie' | 'tv' =
+        mediaTypeParam === 'movie' || mediaTypeParam === 'tv'
+          ? mediaTypeParam
+          : 'all';
 
-      const data = await tmdb.getDiscoverMovies({
-        page: Number(req.query.page),
-        language: (req.query.language as string) ?? req.locale,
-        studio: req.params.studioId as string,
+      const pageNum = Number(query.page) || 1;
+      const releaseFilter = getReleaseFilterFromRequest(req);
+      const explicitLte = query.primaryReleaseDateLte
+        ? new Date(query.primaryReleaseDateLte).toISOString().split('T')[0]
+        : undefined;
+      const explicitGte = query.primaryReleaseDateGte
+        ? new Date(query.primaryReleaseDateGte).toISOString().split('T')[0]
+        : undefined;
+      const releaseParams = buildMovieReleaseParams(releaseFilter, {
+        primaryReleaseDateGte: explicitGte,
+        primaryReleaseDateLte: explicitLte,
       });
 
-      const media = await Media.getRelatedMedia(
-        req.user,
-        data.results.map((result) => ({
-          tmdbId: result.id,
-          mediaType: MediaType.MOVIE,
-        })),
-        { includeActiveRequest: true }
+      const fetchMovies = () =>
+        tmdb.getDiscoverMovies({
+          page: pageNum,
+          sortBy: query.sortBy,
+          language: req.locale ?? query.language,
+          originalLanguage: query.language,
+          genre: query.genre,
+          studio: req.params.studioId as string,
+          primaryReleaseDateLte:
+            explicitLte ?? releaseParams.primaryReleaseDateLte,
+          primaryReleaseDateGte:
+            explicitGte ?? releaseParams.primaryReleaseDateGte,
+          releaseDateGte: releaseParams.releaseDateGte,
+          releaseDateLte: releaseParams.releaseDateLte,
+          withReleaseType: releaseParams.withReleaseType,
+          keywords: query.keywords,
+          excludeKeywords: query.excludeKeywords,
+          withRuntimeGte: query.withRuntimeGte,
+          withRuntimeLte: query.withRuntimeLte,
+          voteAverageGte: query.voteAverageGte,
+          voteAverageLte: query.voteAverageLte,
+          voteCountGte: query.voteCountGte,
+          voteCountLte: query.voteCountLte,
+          watchProviders: query.watchProviders,
+          watchRegion: query.watchRegion,
+          certification: query.certification,
+          certificationGte: query.certificationGte,
+          certificationLte: query.certificationLte,
+          certificationCountry: query.certificationCountry,
+        });
+
+      const fetchTv = () => {
+        const tvStudioCompanies =
+          STUDIO_TV_COMPANIES[studioIdNum] ?? (req.params.studioId as string);
+        const tvLte =
+          explicitLte ??
+          (!releaseFilter.showUnreleased ? getTodayYMD() : undefined);
+        return tmdb.getDiscoverTv({
+          page: pageNum,
+          sortBy: mapMovieSortToTv(query.sortBy) as
+            | (typeof TvSortOptionsIterable)[number]
+            | undefined,
+          language: req.locale ?? query.language,
+          originalLanguage: query.language,
+          genre: mapMovieGenresToTv(query.genre),
+          studio: tvStudioCompanies,
+          firstAirDateGte: explicitGte,
+          firstAirDateLte: tvLte,
+          keywords: query.keywords,
+          excludeKeywords: query.excludeKeywords,
+          withRuntimeGte: query.withRuntimeGte,
+          withRuntimeLte: query.withRuntimeLte,
+          voteAverageGte: query.voteAverageGte,
+          voteAverageLte: query.voteAverageLte,
+          voteCountGte: query.voteCountGte,
+          voteCountLte: query.voteCountLte,
+          watchProviders: query.watchProviders,
+          watchRegion: query.watchRegion,
+        });
+      };
+
+      if (mediaType === 'movie') {
+        const data = await fetchMovies();
+        const media = await Media.getRelatedMedia(
+          req.user,
+          data.results.map((result) => ({
+            tmdbId: result.id,
+            mediaType: MediaType.MOVIE,
+          })),
+          { includeActiveRequest: true }
+        );
+
+        return res.status(200).json({
+          page: data.page,
+          totalPages: data.total_pages,
+          totalResults: data.total_results,
+          studio: mapProductionCompany(studio),
+          results: data.results.map((result) =>
+            mapMovieResult(
+              result,
+              media.find(
+                (med) =>
+                  med.tmdbId === result.id && med.mediaType === MediaType.MOVIE
+              )
+            )
+          ),
+        });
+      }
+
+      if (mediaType === 'tv') {
+        const data = await fetchTv();
+        const media = await Media.getRelatedMedia(
+          req.user,
+          data.results.map((result) => ({
+            tmdbId: result.id,
+            mediaType: MediaType.TV,
+          })),
+          { includeActiveRequest: true }
+        );
+
+        return res.status(200).json({
+          page: data.page,
+          totalPages: data.total_pages,
+          totalResults: data.total_results,
+          studio: mapProductionCompany(studio),
+          results: data.results.map((result) =>
+            mapTvResult(
+              result,
+              media.find(
+                (med) =>
+                  med.tmdbId === result.id && med.mediaType === MediaType.TV
+              )
+            )
+          ),
+        });
+      }
+
+      // mediaType === 'all': fetch both Movies and Series in parallel & merge
+      const [movieData, tvData] = await Promise.all([fetchMovies(), fetchTv()]);
+      const [movieMedia, tvMedia] = await Promise.all([
+        Media.getRelatedMedia(
+          req.user,
+          movieData.results.map((r) => ({
+            tmdbId: r.id,
+            mediaType: MediaType.MOVIE,
+          })),
+          { includeActiveRequest: true }
+        ),
+        Media.getRelatedMedia(
+          req.user,
+          tvData.results.map((r) => ({
+            tmdbId: r.id,
+            mediaType: MediaType.TV,
+          })),
+          { includeActiveRequest: true }
+        ),
+      ]);
+
+      const mappedMovies = movieData.results.map((result) =>
+        mapMovieResult(
+          result,
+          movieMedia.find(
+            (med) =>
+              med.tmdbId === result.id && med.mediaType === MediaType.MOVIE
+          )
+        )
+      );
+      const mappedTv = tvData.results.map((result) =>
+        mapTvResult(
+          result,
+          tvMedia.find(
+            (med) => med.tmdbId === result.id && med.mediaType === MediaType.TV
+          )
+        )
       );
 
+      const combined = [...mappedMovies, ...mappedTv];
+      const sortOpt = query.sortBy ?? 'popularity.desc';
+      combined.sort((a, b) => {
+        if (sortOpt === 'popularity.asc') return a.popularity - b.popularity;
+        if (sortOpt === 'vote_average.desc')
+          return b.voteAverage - a.voteAverage;
+        if (sortOpt === 'vote_average.asc')
+          return a.voteAverage - b.voteAverage;
+        if (
+          sortOpt === 'release_date.desc' ||
+          sortOpt === 'primary_release_date.desc'
+        ) {
+          const da = a.mediaType === 'movie' ? a.releaseDate : a.firstAirDate;
+          const db = b.mediaType === 'movie' ? b.releaseDate : b.firstAirDate;
+          return (db || '').localeCompare(da || '');
+        }
+        if (
+          sortOpt === 'release_date.asc' ||
+          sortOpt === 'primary_release_date.asc'
+        ) {
+          const da = a.mediaType === 'movie' ? a.releaseDate : a.firstAirDate;
+          const db = b.mediaType === 'movie' ? b.releaseDate : b.firstAirDate;
+          return (da || '9999').localeCompare(db || '9999');
+        }
+        if (sortOpt === 'original_title.asc') {
+          const ta = a.mediaType === 'movie' ? a.title : a.name;
+          const tb = b.mediaType === 'movie' ? b.title : b.name;
+          return (ta || '').localeCompare(tb || '');
+        }
+        if (sortOpt === 'original_title.desc') {
+          const ta = a.mediaType === 'movie' ? a.title : a.name;
+          const tb = b.mediaType === 'movie' ? b.title : b.name;
+          return (tb || '').localeCompare(ta || '');
+        }
+        return b.popularity - a.popularity;
+      });
+
       return res.status(200).json({
-        page: data.page,
-        totalPages: data.total_pages,
-        totalResults: data.total_results,
+        page: pageNum,
+        totalPages: Math.max(movieData.total_pages, tvData.total_pages),
+        totalResults: movieData.total_results + tvData.total_results,
         studio: mapProductionCompany(studio),
-        results: data.results.map((result) =>
-          mapMovieResult(
-            result,
-            media.find(
-              (med) =>
-                med.tmdbId === result.id && med.mediaType === MediaType.MOVIE
-            )
-          )
-        ),
+        results: combined,
       });
     } catch (e) {
-      logger.debug('Something went wrong retrieving movies by studio', {
+      logger.debug('Something went wrong retrieving media by studio', {
         label: 'API',
         errorMessage: e.message,
         studioId: req.params.studioId,
       });
       return next({
         status: 500,
-        message: 'Unable to retrieve movies by studio.',
+        message: 'Unable to retrieve media by studio.',
       });
     }
   }
@@ -765,10 +994,52 @@ discoverRoutes.get('/trending', async (req, res, next) => {
     } as const;
 
     const { data, mapper, type } = await trendingFetchers[mediaType]();
+    const releaseFilter = getReleaseFilterFromRequest(req);
+    let filteredResults = await filterTrendingItems(
+      tmdb,
+      data.results,
+      releaseFilter
+    );
+
+    // Backfill page 1 so homepage Trending slider stays full after filtering
+    if (
+      (!page || page === 1) &&
+      !releaseFilter.showUnreleased &&
+      filteredResults.length < 18 &&
+      data.total_pages > 1
+    ) {
+      const seen = new Set(
+        filteredResults.map((r) => `${isMovie(r) ? 'm' : 'o'}:${r.id}`)
+      );
+      const nextFetcher = {
+        movie: () =>
+          tmdb.getMovieTrending({ page: 2, language, timeWindow }),
+        tv: () => tmdb.getTvTrending({ page: 2, language, timeWindow }),
+        all: () => tmdb.getAllTrending({ page: 2, language, timeWindow }),
+      }[mediaType];
+      try {
+        const page2 = await nextFetcher();
+        const extra = await filterTrendingItems(
+          tmdb,
+          page2.results,
+          releaseFilter
+        );
+        for (const item of extra) {
+          const key = `${isMovie(item) ? 'm' : 'o'}:${item.id}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            filteredResults.push(item as (typeof filteredResults)[number]);
+          }
+          if (filteredResults.length >= 20) break;
+        }
+      } catch {
+        // Ignore backfill failure
+      }
+    }
 
     const media = await Media.getRelatedMedia(
       req.user,
-      data.results.map((result) => ({
+      filteredResults.map((result) => ({
         tmdbId: result.id,
         mediaType: isMovie(result) ? MediaType.MOVIE : MediaType.TV,
       })),
@@ -779,7 +1050,7 @@ discoverRoutes.get('/trending', async (req, res, next) => {
       page: data.page,
       totalPages: data.total_pages,
       totalResults: data.total_results,
-      results: data.results.map((result) => {
+      results: filteredResults.map((result) => {
         // - If "type" is set (case: "movie" or "tv"), the mediaType must also match.
         // - If "type" is not set (case: "all"), only filter by tmdbId.
         const selectedMedia = media.find(
@@ -805,13 +1076,16 @@ discoverRoutes.get('/trending', async (req, res, next) => {
 discoverRoutes.get<{ keywordId: string }>(
   '/keyword/:keywordId/movies',
   async (req, res, next) => {
-    const tmdb = new TheMovieDb();
+    const tmdb = createTmdbWithRegionLanguage(req.user);
 
     try {
-      const data = await tmdb.getMoviesByKeyword({
-        keywordId: Number(req.params.keywordId),
-        page: Number(req.query.page),
+      const releaseFilter = getReleaseFilterFromRequest(req);
+      const releaseParams = buildMovieReleaseParams(releaseFilter);
+      const data = await tmdb.getDiscoverMovies({
+        keywords: req.params.keywordId,
+        page: Number(req.query.page) || 1,
         language: (req.query.language as string) ?? req.locale,
+        ...releaseParams,
       });
 
       const media = await Media.getRelatedMedia(
@@ -850,6 +1124,75 @@ discoverRoutes.get<{ keywordId: string }>(
     }
   }
 );
+
+discoverRoutes.get('/collections', async (req, res, next) => {
+  const tmdb = createTmdbWithRegionLanguage(req.user);
+
+  try {
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const language = (req.query.language as string) ?? req.locale;
+    const query =
+      typeof req.query.query === 'string' ? req.query.query.trim() : '';
+
+    if (query) {
+      const data = await tmdb.searchCollections({
+        query,
+        page,
+        language,
+      });
+
+      return res.status(200).json({
+        page: data.page,
+        totalPages: data.total_pages,
+        totalResults: data.total_results,
+        results: data.results.map((col) => mapCollectionResult(col)),
+      });
+    }
+
+    const pageSize = 20;
+    const totalResults = CURATED_COLLECTION_IDS.length;
+    const totalPages = Math.max(1, Math.ceil(totalResults / pageSize));
+    const start = (page - 1) * pageSize;
+    const slice = CURATED_COLLECTION_IDS.slice(start, start + pageSize);
+
+    const fetched = await Promise.all(
+      slice.map(async (collectionId) => {
+        try {
+          const col = await tmdb.getCollection({ collectionId, language });
+          return mapCollectionResult({
+            id: col.id,
+            media_type: 'collection',
+            title: col.name,
+            original_title: col.name,
+            adult: false,
+            poster_path: col.poster_path,
+            backdrop_path: col.backdrop_path,
+            overview: col.overview ?? '',
+            original_language: language ?? 'en',
+          });
+        } catch {
+          return null;
+        }
+      })
+    );
+
+    return res.status(200).json({
+      page,
+      totalPages,
+      totalResults,
+      results: fetched.filter((c): c is NonNullable<typeof c> => c !== null),
+    });
+  } catch (e) {
+    logger.debug('Something went wrong retrieving collections', {
+      label: 'API',
+      errorMessage: e.message,
+    });
+    return next({
+      status: 500,
+      message: 'Unable to retrieve collections.',
+    });
+  }
+});
 
 discoverRoutes.get<{ language: string }, GenreSliderItem[]>(
   '/genreslider/movie',

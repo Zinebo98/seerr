@@ -52,6 +52,7 @@ type FilterSlideoverProps = {
   onClose: () => void;
   type: 'movie' | 'tv';
   currentFilters: FilterOptions;
+  hideStudio?: boolean;
 };
 
 const FilterSlideover = ({
@@ -59,6 +60,7 @@ const FilterSlideover = ({
   onClose,
   type,
   currentFilters,
+  hideStudio = false,
 }: FilterSlideoverProps) => {
   const intl = useIntl();
   const { currentSettings } = useSettings();
@@ -131,7 +133,7 @@ const FilterSlideover = ({
             </div>
           </div>
         </div>
-        {type === 'movie' && (
+        {type === 'movie' && !hideStudio && (
           <>
             <span className="text-lg font-semibold">
               {intl.formatMessage(messages.studio)}

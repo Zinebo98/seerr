@@ -6,6 +6,7 @@ import { getSettings } from '@server/lib/settings';
 import { sortBy } from 'lodash';
 import type {
   TmdbCollection,
+  TmdbCollectionResult,
   TmdbCompanySearchResponse,
   TmdbExternalIdResponse,
   TmdbGenre,
@@ -14,6 +15,7 @@ import type {
   TmdbKeywordSearchResponse,
   TmdbLanguage,
   TmdbMovieDetails,
+  TmdbMovieReleaseResult,
   TmdbNetwork,
   TmdbPersonCombinedCredits,
   TmdbPersonDetails,
@@ -91,6 +93,9 @@ interface DiscoverMovieOptions {
   language?: string;
   primaryReleaseDateGte?: string;
   primaryReleaseDateLte?: string;
+  releaseDateGte?: string;
+  releaseDateLte?: string;
+  withReleaseType?: string;
   withRuntimeGte?: string;
   withRuntimeLte?: string;
   voteAverageGte?: string;
@@ -126,6 +131,7 @@ interface DiscoverTvOptions {
   originalLanguage?: string;
   genre?: string;
   network?: number;
+  studio?: string;
   keywords?: string;
   excludeKeywords?: string;
   sortBy?: TvSortOptions;
@@ -685,6 +691,9 @@ class TheMovieDb extends ExternalAPI implements TvShowProvider {
     language = this.locale,
     primaryReleaseDateGte,
     primaryReleaseDateLte,
+    releaseDateGte,
+    releaseDateLte,
+    withReleaseType,
     originalLanguage,
     genre,
     studio,
@@ -738,6 +747,15 @@ class TheMovieDb extends ExternalAPI implements TvShowProvider {
             !primaryReleaseDateLte && primaryReleaseDateGte
               ? defaultFutureDate
               : primaryReleaseDateLte,
+          'release_date.gte':
+            !releaseDateGte && releaseDateLte
+              ? defaultPastDate
+              : releaseDateGte,
+          'release_date.lte':
+            !releaseDateLte && releaseDateGte
+              ? defaultFutureDate
+              : releaseDateLte,
+          with_release_type: withReleaseType,
           with_genres: genre,
           with_companies: studio,
           with_keywords: keywords,
@@ -775,6 +793,7 @@ class TheMovieDb extends ExternalAPI implements TvShowProvider {
     originalLanguage,
     genre,
     network,
+    studio,
     keywords,
     excludeKeywords,
     withRuntimeGte,
@@ -827,6 +846,7 @@ class TheMovieDb extends ExternalAPI implements TvShowProvider {
           include_null_first_air_dates: includeEmptyReleaseDate,
           with_genres: genre,
           with_networks: network,
+          with_companies: studio,
           with_keywords: keywords,
           without_keywords: excludeKeywords,
           'with_runtime.gte': withRuntimeGte,
@@ -963,6 +983,77 @@ class TheMovieDb extends ExternalAPI implements TvShowProvider {
       throw new Error(`[TMDB] Failed to fetch all trending: ${e.message}`, {
         cause: e,
       });
+    }
+  };
+
+  public getMovieReleaseDates = async (
+    movieId: number
+  ): Promise<TmdbMovieReleaseResult> => {
+    return this.get<TmdbMovieReleaseResult>(
+      `/movie/${movieId}/release_dates`,
+      undefined,
+      43200
+    );
+  };
+
+  public searchCollections = async ({
+    query,
+    page = 1,
+    includeAdult = false,
+    language = this.locale,
+  }: SearchOptions): Promise<{
+    page: number;
+    total_pages: number;
+    total_results: number;
+    results: TmdbCollectionResult[];
+  }> => {
+    try {
+      const data = await this.get<{
+        page: number;
+        total_pages: number;
+        total_results: number;
+        results: {
+          id: number;
+          name: string;
+          original_name: string;
+          adult: boolean;
+          poster_path?: string;
+          backdrop_path?: string;
+          overview: string;
+          original_language: string;
+        }[];
+      }>('/search/collection', {
+        params: {
+          query,
+          page,
+          include_adult: includeAdult,
+          language,
+        },
+      });
+
+      return {
+        page: data.page,
+        total_pages: data.total_pages,
+        total_results: data.total_results,
+        results: (data.results ?? []).map((col) => ({
+          id: col.id,
+          media_type: 'collection' as const,
+          title: col.name,
+          original_title: col.original_name,
+          adult: col.adult,
+          poster_path: col.poster_path,
+          backdrop_path: col.backdrop_path,
+          overview: col.overview,
+          original_language: col.original_language,
+        })),
+      };
+    } catch {
+      return {
+        page: 1,
+        results: [],
+        total_pages: 1,
+        total_results: 0,
+      };
     }
   };
 

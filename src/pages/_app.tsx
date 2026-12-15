@@ -5,6 +5,7 @@ import ServiceWorkerSetup from '@app/components/ServiceWorkerSetup';
 import StatusChecker from '@app/components/StatusChecker';
 import { InteractionProvider } from '@app/context/InteractionContext';
 import { LanguageContext } from '@app/context/LanguageContext';
+import { ReleaseFilterProvider } from '@app/context/ReleaseFilterContext';
 import { SettingsProvider } from '@app/context/SettingsContext';
 import { UserContext } from '@app/context/UserContext';
 import type { User } from '@app/hooks/useUser';
@@ -205,7 +206,8 @@ const CoreApp: Omit<NextAppComponentType, 'origGetInitialProps'> = ({
         >
           <LoadingBar />
           <SettingsProvider currentSettings={currentSettings}>
-            <InteractionProvider>
+            <ReleaseFilterProvider>
+              <InteractionProvider>
               <Head>
                 <title>{currentSettings.applicationTitle}</title>
                 <meta
@@ -227,7 +229,8 @@ const CoreApp: Omit<NextAppComponentType, 'origGetInitialProps'> = ({
                   paddingTop: 'env(safe-area-inset-top)',
                 }}
               />
-            </InteractionProvider>
+              </InteractionProvider>
+            </ReleaseFilterProvider>
           </SettingsProvider>
         </IntlProvider>
       </LanguageContext.Provider>

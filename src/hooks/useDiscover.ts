@@ -1,3 +1,4 @@
+import { useReleaseFilter } from '@app/context/ReleaseFilterContext';
 import useToasts from '@app/hooks/useToasts';
 import globalMessages from '@app/i18n/globalMessages';
 import { MediaStatus } from '@server/constants/media';
@@ -62,9 +63,15 @@ const useDiscover = <
   { hideAvailable = true, hideBlocklisted = true, hideRequested = true } = {}
 ): DiscoverResult<T, S> => {
   const settings = useSettings();
+  const { rfParam } = useReleaseFilter();
   const { hasPermission } = useUser();
   const { addToast } = useToasts();
   const intl = useIntl();
+  const usesReleaseFilter =
+    endpoint.startsWith('/api/v1/discover/') &&
+    !endpoint.includes('/upcoming') &&
+    !endpoint.includes('/collections') &&
+    !endpoint.includes('/watchlist');
   const { data, error, size, setSize, isValidating, mutate } = useSWRInfinite<
     BaseSearchResult<T> & S
   >(
@@ -75,6 +82,7 @@ const useDiscover = <
 
       const params: Record<string, unknown> = {
         page: pageIndex + 1,
+        ...(usesReleaseFilter ? { rf: rfParam } : {}),
         ...options,
       };
 
@@ -95,7 +103,7 @@ const useDiscover = <
     }
   );
 
-  const resultIds: Set<number> = new Set<number>();
+  const resultIds: Set<string> = new Set<string>();
 
   const isLoadingInitialData = !data && !error;
   const isLoadingMore =
@@ -113,8 +121,9 @@ const useDiscover = <
     const results: T[] = [];
 
     for (const result of v.results) {
-      if (!resultIds.has(result.id)) {
-        resultIds.add(result.id);
+      const key = `${result.mediaType}:${result.id}`;
+      if (!resultIds.has(key)) {
+        resultIds.add(key);
         results.push(result);
       }
     }

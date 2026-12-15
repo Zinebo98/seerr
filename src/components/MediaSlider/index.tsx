@@ -2,6 +2,7 @@ import ShowMoreCard from '@app/components/MediaSlider/ShowMoreCard';
 import PersonCard from '@app/components/PersonCard';
 import Slider from '@app/components/Slider';
 import TitleCard from '@app/components/TitleCard';
+import { useReleaseFilter } from '@app/context/ReleaseFilterContext';
 import useSettings from '@app/hooks/useSettings';
 import { useUser } from '@app/hooks/useUser';
 import { ArrowRightCircleIcon } from '@heroicons/react/24/outline';
@@ -43,14 +44,20 @@ const MediaSlider = ({
   onNewTitles,
 }: MediaSliderProps) => {
   const settings = useSettings();
+  const { rfParam } = useReleaseFilter();
   const { hasPermission } = useUser();
+  const usesReleaseFilter =
+    url.startsWith('/api/v1/discover/') &&
+    !url.includes('/upcoming') &&
+    !url.includes('/watchlist');
   const { data, error, setSize, size } = useSWRInfinite<MixedResult>(
     (pageIndex: number, previousPageData: MixedResult | null) => {
       if (previousPageData && pageIndex + 1 > previousPageData.totalPages) {
         return null;
       }
 
-      return `${url}?page=${pageIndex + 1}${
+      const rfQuery = usesReleaseFilter ? `&rf=${rfParam}` : '';
+      return `${url}?page=${pageIndex + 1}${rfQuery}${
         extraParams ? `&${extraParams}` : ''
       }`;
     },

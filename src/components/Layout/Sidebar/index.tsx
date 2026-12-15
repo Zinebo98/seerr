@@ -1,4 +1,5 @@
 import Badge from '@app/components/Common/Badge';
+import ReleaseFilterToggle from '@app/components/Layout/ReleaseFilterToggle';
 import VersionStatus from '@app/components/Layout/VersionStatus';
 import useClickOutside from '@app/hooks/useClickOutside';
 import { Permission, useUser } from '@app/hooks/useUser';
@@ -10,6 +11,7 @@ import {
   ExclamationTriangleIcon,
   EyeSlashIcon,
   FilmIcon,
+  RectangleStackIcon,
   SparklesIcon,
   TvIcon,
   UsersIcon,
@@ -25,6 +27,7 @@ export const menuMessages = defineMessages('components.Layout.Sidebar', {
   dashboard: 'Discover',
   browsemovies: 'Movies',
   browsetv: 'Series',
+  browsecollections: 'Collections',
   requests: 'Requests',
   blocklist: 'Blocklist',
   issues: 'Issues',
@@ -70,6 +73,12 @@ const SidebarLinks: SidebarLinkProps[] = [
     messagesKey: 'browsetv',
     svgIcon: <TvIcon className="mr-3 h-6 w-6" />,
     activeRegExp: /^\/discover\/tv$/,
+  },
+  {
+    href: '/discover/collections',
+    messagesKey: 'browsecollections',
+    svgIcon: <RectangleStackIcon className="mr-3 h-6 w-6" />,
+    activeRegExp: /^\/(discover\/collections|collection\/)/,
   },
   {
     href: '/requests',
@@ -232,6 +241,7 @@ const Sidebar = ({
                         );
                       })}
                     </nav>
+                    <ReleaseFilterToggle />
                     {hasPermission(Permission.ADMIN) && (
                       <div className="px-2">
                         <VersionStatus onClick={() => setClosed()} />
@@ -322,6 +332,7 @@ const Sidebar = ({
                   );
                 })}
               </nav>
+              <ReleaseFilterToggle />
               {hasPermission(Permission.ADMIN) && (
                 <div className="px-2">
                   <VersionStatus />
