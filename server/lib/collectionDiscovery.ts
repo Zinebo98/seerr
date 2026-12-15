@@ -2,6 +2,8 @@ import type TheMovieDb from '@server/api/themoviedb';
 import type { MovieSortOptions } from '@server/api/themoviedb';
 import type { CollectionResult } from '@server/models/Search';
 import { mapCollectionResult } from '@server/models/Search';
+import fs from 'fs';
+import path from 'path';
 
 interface BasicCollectionInfo {
   id: number;
@@ -22,18 +24,69 @@ interface DiscoveryCursor {
   pending?: Promise<void>;
 }
 
-const MOVIE_COLLECTION_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-const MOVIE_COLLECTION_CACHE_MAX = 15000;
-const CURSOR_TTL_MS = 30 * 60 * 1000;
+const MOVIE_COLLECTION_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const MOVIE_COLLECTION_CACHE_MAX = 25000;
+const CURSOR_TTL_MS = 60 * 60 * 1000; // 60 min
 const CURSOR_MAX = 200;
 const PAGE_SIZE = 20;
 const MAX_TMDB_PAGES_PER_QUERY = 80;
+
+const DISK_CACHE_PATH = path.join(
+  process.env.CONFIG_DIRECTORY || path.join(process.cwd(), 'config'),
+  'collection-discovery-cache.json'
+);
 
 const movieToCollectionCache = new Map<
   number,
   { col: BasicCollectionInfo | null; ts: number }
 >();
 const cursorCache = new Map<string, DiscoveryCursor>();
+
+let diskCacheLoaded = false;
+let diskSaveTimer: NodeJS.Timeout | null = null;
+
+function loadDiskCacheOnce(): void {
+  if (diskCacheLoaded) return;
+  diskCacheLoaded = true;
+  try {
+    if (!fs.existsSync(DISK_CACHE_PATH)) return;
+    const raw = fs.readFileSync(DISK_CACHE_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as Record<
+      string,
+      { col: BasicCollectionInfo | null; ts: number }
+    >;
+    const now = Date.now();
+    for (const [idStr, entry] of Object.entries(parsed)) {
+      if (now - entry.ts < MOVIE_COLLECTION_CACHE_TTL_MS) {
+        movieToCollectionCache.set(Number(idStr), entry);
+      }
+    }
+  } catch {
+    // Ignore corrupt or missing cache file
+  }
+}
+
+function scheduleDiskSave(): void {
+  if (diskSaveTimer) return;
+  diskSaveTimer = setTimeout(() => {
+    diskSaveTimer = null;
+    try {
+      const obj: Record<
+        string,
+        { col: BasicCollectionInfo | null; ts: number }
+      > = {};
+      for (const [id, entry] of movieToCollectionCache.entries()) {
+        obj[String(id)] = entry;
+      }
+      fs.writeFileSync(DISK_CACHE_PATH, JSON.stringify(obj), 'utf8');
+    } catch {
+      // Ignore write errors
+    }
+  }, 5000);
+  if (typeof diskSaveTimer.unref === 'function') {
+    diskSaveTimer.unref();
+  }
+}
 
 // Expand major film studio quick-filter IDs to include sibling animation/classic divisions
 const COLLECTION_STUDIO_EXPANSION: Record<string, string> = {
@@ -86,6 +139,7 @@ async function fetchMovieCollection(
       }
     }
     movieToCollectionCache.set(movieId, { col: result, ts: now });
+    scheduleDiskSave();
     return result;
   } catch {
     return null;
@@ -103,16 +157,20 @@ async function advanceCursorToCount(
     language?: string;
   }
 ): Promise<void> {
-  // Serialize concurrent requests on the same cursor
-  if (cursor.pending) {
+  // Wait for any in-flight scan (including background prefetch!) on this cursor
+  while (cursor.pending) {
     await cursor.pending;
     if (cursor.items.length >= targetCount || cursor.exhausted) {
       return;
     }
   }
 
+  if (cursor.items.length >= targetCount || cursor.exhausted) {
+    return;
+  }
+
   const work = (async () => {
-    const maxPagesThisCall = 6;
+    const maxPagesThisCall = 8;
     let pagesScannedThisCall = 0;
 
     while (
@@ -128,38 +186,59 @@ async function advanceCursorToCount(
         break;
       }
 
-      const tmdbPage = cursor.nextTmdbPage;
-      cursor.nextTmdbPage += 1;
-      pagesScannedThisCall += 1;
+      // Fetch 2 TMDB discover pages in parallel if we still need >= 12 collections
+      const batchPages =
+        targetCount - cursor.items.length >= 12 &&
+        cursor.nextTmdbPage + 1 <= cursor.tmdbTotalPages &&
+        cursor.nextTmdbPage + 1 <= MAX_TMDB_PAGES_PER_QUERY &&
+        pagesScannedThisCall + 2 <= maxPagesThisCall
+          ? [cursor.nextTmdbPage, cursor.nextTmdbPage + 1]
+          : [cursor.nextTmdbPage];
+
+      cursor.nextTmdbPage += batchPages.length;
+      pagesScannedThisCall += batchPages.length;
 
       const expandedStudio = opts.studio
         ? COLLECTION_STUDIO_EXPANSION[opts.studio] ?? opts.studio
         : undefined;
 
-      const data = await tmdb.getDiscoverMovies({
-        page: tmdbPage,
-        sortBy: opts.sortBy,
-        genre: opts.genre,
-        studio: expandedStudio,
-        language: opts.language,
-        voteCountGte: opts.sortBy === 'vote_average.desc' ? '400' : '30',
-      });
-
-      cursor.tmdbTotalPages = Math.min(
-        data.total_pages || 1,
-        MAX_TMDB_PAGES_PER_QUERY
+      const discoverResponses = await Promise.all(
+        batchPages.map((tmdbPage) =>
+          tmdb.getDiscoverMovies({
+            page: tmdbPage,
+            sortBy: opts.sortBy,
+            genre: opts.genre,
+            studio: expandedStudio,
+            language: opts.language,
+            voteCountGte: opts.sortBy === 'vote_average.desc' ? '400' : '30',
+          })
+        )
       );
 
-      if (!data.results || data.results.length === 0) {
+      let anyResults = false;
+      const orderedMovieIds: number[] = [];
+      for (const data of discoverResponses) {
+        cursor.tmdbTotalPages = Math.min(
+          data.total_pages || 1,
+          MAX_TMDB_PAGES_PER_QUERY
+        );
+        if (data.results && data.results.length > 0) {
+          anyResults = true;
+          for (const m of data.results) {
+            orderedMovieIds.push(m.id);
+          }
+        }
+      }
+
+      if (!anyResults) {
         cursor.exhausted = true;
         break;
       }
 
-      // Fetch movie->collection links in parallel (batch of 10)
-      const movieIds = data.results.map((m) => m.id);
+      // Fetch up to 20 movie->collection details in parallel (cached in RAM + disk)
       const found: (BasicCollectionInfo | null)[] = [];
-      for (let i = 0; i < movieIds.length; i += 10) {
-        const chunk = movieIds.slice(i, i + 10);
+      for (let i = 0; i < orderedMovieIds.length; i += 20) {
+        const chunk = orderedMovieIds.slice(i, i + 20);
         const res = await Promise.all(
           chunk.map((id) => fetchMovieCollection(tmdb, id, opts.language))
         );
@@ -219,6 +298,8 @@ export async function discoverCollectionsPage(
   totalResults: number;
   results: CollectionResult[];
 }> {
+  loadDiskCacheOnce();
+
   const page = Math.max(1, params.page || 1);
   const sortBy: MovieSortOptions =
     params.sortBy && ALLOWED_SORTS.has(params.sortBy as MovieSortOptions)
@@ -265,6 +346,17 @@ export async function discoverCollectionsPage(
   const totalResults = hasMore
     ? Math.max(cursor.items.length + PAGE_SIZE, totalPages * PAGE_SIZE)
     : cursor.items.length;
+
+  // Non-blocking background prefetch of the next 2 pages so scrolling feels instant!
+  const prefetchTarget = (page + 2) * PAGE_SIZE;
+  if (!cursor.exhausted && cursor.items.length < prefetchTarget && !cursor.pending) {
+    void advanceCursorToCount(tmdb, cursor, prefetchTarget, {
+      sortBy,
+      genre,
+      studio,
+      language,
+    }).catch(() => undefined);
+  }
 
   return {
     page,
