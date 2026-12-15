@@ -13,9 +13,9 @@ import type {
   GenreSliderItem,
   WatchlistResponse,
 } from '@server/interfaces/api/discoverInterfaces';
+import { discoverCollectionsPage } from '@server/lib/collectionDiscovery';
 import {
   buildMovieReleaseParams,
-  CURATED_COLLECTION_IDS,
   filterTrendingItems,
   getReleaseFilterFromRequest,
   getTodayYMD,
@@ -1149,39 +1149,22 @@ discoverRoutes.get('/collections', async (req, res, next) => {
       });
     }
 
-    const pageSize = 20;
-    const totalResults = CURATED_COLLECTION_IDS.length;
-    const totalPages = Math.max(1, Math.ceil(totalResults / pageSize));
-    const start = (page - 1) * pageSize;
-    const slice = CURATED_COLLECTION_IDS.slice(start, start + pageSize);
+    const genre =
+      typeof req.query.genre === 'string' ? req.query.genre : undefined;
+    const studio =
+      typeof req.query.studio === 'string' ? req.query.studio : undefined;
+    const sortBy =
+      typeof req.query.sortBy === 'string' ? req.query.sortBy : undefined;
 
-    const fetched = await Promise.all(
-      slice.map(async (collectionId) => {
-        try {
-          const col = await tmdb.getCollection({ collectionId, language });
-          return mapCollectionResult({
-            id: col.id,
-            media_type: 'collection',
-            title: col.name,
-            original_title: col.name,
-            adult: false,
-            poster_path: col.poster_path,
-            backdrop_path: col.backdrop_path,
-            overview: col.overview ?? '',
-            original_language: language ?? 'en',
-          });
-        } catch {
-          return null;
-        }
-      })
-    );
-
-    return res.status(200).json({
+    const data = await discoverCollectionsPage(tmdb, {
       page,
-      totalPages,
-      totalResults,
-      results: fetched.filter((c): c is NonNullable<typeof c> => c !== null),
+      genre,
+      studio,
+      sortBy,
+      language,
     });
+
+    return res.status(200).json(data);
   } catch (e) {
     logger.debug('Something went wrong retrieving collections', {
       label: 'API',

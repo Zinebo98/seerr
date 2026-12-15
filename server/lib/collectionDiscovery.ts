@@ -1,0 +1,275 @@
+import type TheMovieDb from '@server/api/themoviedb';
+import type { MovieSortOptions } from '@server/api/themoviedb';
+import type { CollectionResult } from '@server/models/Search';
+import { mapCollectionResult } from '@server/models/Search';
+
+interface BasicCollectionInfo {
+  id: number;
+  name: string;
+  poster_path?: string;
+  backdrop_path?: string;
+  overview: string;
+  original_language: string;
+}
+
+interface DiscoveryCursor {
+  nextTmdbPage: number;
+  tmdbTotalPages: number;
+  items: CollectionResult[];
+  seenIds: Set<number>;
+  exhausted: boolean;
+  ts: number;
+  pending?: Promise<void>;
+}
+
+const MOVIE_COLLECTION_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const MOVIE_COLLECTION_CACHE_MAX = 15000;
+const CURSOR_TTL_MS = 30 * 60 * 1000;
+const CURSOR_MAX = 200;
+const PAGE_SIZE = 20;
+const MAX_TMDB_PAGES_PER_QUERY = 80;
+
+const movieToCollectionCache = new Map<
+  number,
+  { col: BasicCollectionInfo | null; ts: number }
+>();
+const cursorCache = new Map<string, DiscoveryCursor>();
+
+// Expand major film studio quick-filter IDs to include sibling animation/classic divisions
+const COLLECTION_STUDIO_EXPANSION: Record<string, string> = {
+  '2': '2|6125|3', // Walt Disney Pictures + Walt Disney Animation + Pixar
+  '174': '174|2785', // Warner Bros. + WB Animation
+  '127928': '127928|25', // 20th Century Studios + 20th Century Fox
+  '34': '34|5|2251', // Sony Pictures + Columbia + Sony Pictures Animation
+  '420': '420|7505', // Marvel Studios + Marvel Entertainment
+  '9993': '9993|429|128064', // DC Entertainment + DC Comics + DC Studios
+};
+
+const ALLOWED_SORTS = new Set<MovieSortOptions>([
+  'popularity.desc',
+  'revenue.desc',
+  'vote_average.desc',
+  'primary_release_date.desc',
+  'release_date.desc',
+]);
+
+async function fetchMovieCollection(
+  tmdb: TheMovieDb,
+  movieId: number,
+  language?: string
+): Promise<BasicCollectionInfo | null> {
+  const now = Date.now();
+  const cached = movieToCollectionCache.get(movieId);
+  if (cached && now - cached.ts < MOVIE_COLLECTION_CACHE_TTL_MS) {
+    return cached.col;
+  }
+
+  try {
+    const basic = await tmdb.getMovieBasic(movieId, language);
+    const col = basic.belongs_to_collection;
+    const result: BasicCollectionInfo | null =
+      col && col.id
+        ? {
+            id: col.id,
+            name: col.name,
+            poster_path: col.poster_path,
+            backdrop_path: col.backdrop_path,
+            overview: '',
+            original_language: basic.original_language ?? language ?? 'en',
+          }
+        : null;
+
+    if (movieToCollectionCache.size >= MOVIE_COLLECTION_CACHE_MAX) {
+      const oldestKey = movieToCollectionCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        movieToCollectionCache.delete(oldestKey);
+      }
+    }
+    movieToCollectionCache.set(movieId, { col: result, ts: now });
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+async function advanceCursorToCount(
+  tmdb: TheMovieDb,
+  cursor: DiscoveryCursor,
+  targetCount: number,
+  opts: {
+    sortBy: MovieSortOptions;
+    genre?: string;
+    studio?: string;
+    language?: string;
+  }
+): Promise<void> {
+  // Serialize concurrent requests on the same cursor
+  if (cursor.pending) {
+    await cursor.pending;
+    if (cursor.items.length >= targetCount || cursor.exhausted) {
+      return;
+    }
+  }
+
+  const work = (async () => {
+    const maxPagesThisCall = 6;
+    let pagesScannedThisCall = 0;
+
+    while (
+      cursor.items.length < targetCount &&
+      !cursor.exhausted &&
+      pagesScannedThisCall < maxPagesThisCall
+    ) {
+      if (
+        cursor.nextTmdbPage > cursor.tmdbTotalPages ||
+        cursor.nextTmdbPage > MAX_TMDB_PAGES_PER_QUERY
+      ) {
+        cursor.exhausted = true;
+        break;
+      }
+
+      const tmdbPage = cursor.nextTmdbPage;
+      cursor.nextTmdbPage += 1;
+      pagesScannedThisCall += 1;
+
+      const expandedStudio = opts.studio
+        ? COLLECTION_STUDIO_EXPANSION[opts.studio] ?? opts.studio
+        : undefined;
+
+      const data = await tmdb.getDiscoverMovies({
+        page: tmdbPage,
+        sortBy: opts.sortBy,
+        genre: opts.genre,
+        studio: expandedStudio,
+        language: opts.language,
+        voteCountGte: opts.sortBy === 'vote_average.desc' ? '400' : '30',
+      });
+
+      cursor.tmdbTotalPages = Math.min(
+        data.total_pages || 1,
+        MAX_TMDB_PAGES_PER_QUERY
+      );
+
+      if (!data.results || data.results.length === 0) {
+        cursor.exhausted = true;
+        break;
+      }
+
+      // Fetch movie->collection links in parallel (batch of 10)
+      const movieIds = data.results.map((m) => m.id);
+      const found: (BasicCollectionInfo | null)[] = [];
+      for (let i = 0; i < movieIds.length; i += 10) {
+        const chunk = movieIds.slice(i, i + 10);
+        const res = await Promise.all(
+          chunk.map((id) => fetchMovieCollection(tmdb, id, opts.language))
+        );
+        found.push(...res);
+      }
+
+      for (const col of found) {
+        if (!col || cursor.seenIds.has(col.id)) continue;
+        if (!col.poster_path) continue;
+        cursor.seenIds.add(col.id);
+        cursor.items.push(
+          mapCollectionResult({
+            id: col.id,
+            media_type: 'collection',
+            title: col.name,
+            original_title: col.name,
+            adult: false,
+            poster_path: col.poster_path,
+            backdrop_path: col.backdrop_path,
+            overview: col.overview,
+            original_language: col.original_language,
+          })
+        );
+      }
+
+      if (cursor.nextTmdbPage > cursor.tmdbTotalPages) {
+        cursor.exhausted = true;
+        break;
+      }
+    }
+
+    cursor.ts = Date.now();
+  })();
+
+  cursor.pending = work;
+  try {
+    await work;
+  } finally {
+    if (cursor.pending === work) {
+      cursor.pending = undefined;
+    }
+  }
+}
+
+export async function discoverCollectionsPage(
+  tmdb: TheMovieDb,
+  params: {
+    page: number;
+    genre?: string;
+    studio?: string;
+    sortBy?: string;
+    language?: string;
+  }
+): Promise<{
+  page: number;
+  totalPages: number;
+  totalResults: number;
+  results: CollectionResult[];
+}> {
+  const page = Math.max(1, params.page || 1);
+  const sortBy: MovieSortOptions =
+    params.sortBy && ALLOWED_SORTS.has(params.sortBy as MovieSortOptions)
+      ? (params.sortBy as MovieSortOptions)
+      : 'popularity.desc';
+  const genre = params.genre?.trim() || undefined;
+  const studio = params.studio?.trim() || undefined;
+  const language = params.language || 'en';
+
+  const key = `${language}|${sortBy}|g=${genre ?? ''}|s=${studio ?? ''}`;
+  const now = Date.now();
+  let cursor = cursorCache.get(key);
+  if (!cursor || now - cursor.ts > CURSOR_TTL_MS) {
+    if (cursorCache.size >= CURSOR_MAX) {
+      const oldestKey = cursorCache.keys().next().value;
+      if (oldestKey !== undefined) cursorCache.delete(oldestKey);
+    }
+    cursor = {
+      nextTmdbPage: 1,
+      tmdbTotalPages: MAX_TMDB_PAGES_PER_QUERY,
+      items: [],
+      seenIds: new Set<number>(),
+      exhausted: false,
+      ts: now,
+    };
+    cursorCache.set(key, cursor);
+  }
+
+  const needed = page * PAGE_SIZE;
+  if (cursor.items.length < needed && !cursor.exhausted) {
+    await advanceCursorToCount(tmdb, cursor, needed, {
+      sortBy,
+      genre,
+      studio,
+      language,
+    });
+  }
+
+  const start = (page - 1) * PAGE_SIZE;
+  const pageItems = cursor.items.slice(start, start + PAGE_SIZE);
+  const loadedPages = Math.max(1, Math.ceil(cursor.items.length / PAGE_SIZE));
+  const hasMore = !cursor.exhausted || cursor.items.length > start + PAGE_SIZE;
+  const totalPages = hasMore ? Math.max(loadedPages, page + 1) : loadedPages;
+  const totalResults = hasMore
+    ? Math.max(cursor.items.length + PAGE_SIZE, totalPages * PAGE_SIZE)
+    : cursor.items.length;
+
+  return {
+    page,
+    totalPages,
+    totalResults,
+    results: pageItems,
+  };
+}

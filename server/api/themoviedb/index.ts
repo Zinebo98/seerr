@@ -996,6 +996,27 @@ class TheMovieDb extends ExternalAPI implements TvShowProvider {
     );
   };
 
+  public getMovieBasic = async (
+    movieId: number,
+    language = this.locale
+  ): Promise<{
+    id: number;
+    belongs_to_collection?: {
+      id: number;
+      name: string;
+      poster_path?: string;
+      backdrop_path?: string;
+    } | null;
+    overview?: string;
+    original_language?: string;
+  }> => {
+    return this.get(
+      `/movie/${movieId}`,
+      { params: { language } },
+      43200
+    );
+  };
+
   public searchCollections = async ({
     query,
     page = 1,
