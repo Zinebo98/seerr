@@ -1,4 +1,5 @@
 import Badge from '@app/components/Common/Badge';
+import ReleaseFilterToggle from '@app/components/Layout/ReleaseFilterToggle';
 import { menuMessages } from '@app/components/Layout/Sidebar';
 import useClickOutside from '@app/hooks/useClickOutside';
 import { Permission, useUser } from '@app/hooks/useUser';
@@ -10,6 +11,7 @@ import {
   ExclamationTriangleIcon,
   EyeSlashIcon,
   FilmIcon,
+  RectangleStackIcon,
   SparklesIcon,
   TvIcon,
   UsersIcon,
@@ -20,6 +22,7 @@ import {
   ExclamationTriangleIcon as FilledExclamationTriangleIcon,
   EyeSlashIcon as FilledEyeSlashIcon,
   FilmIcon as FilledFilmIcon,
+  RectangleStackIcon as FilledRectangleStackIcon,
   SparklesIcon as FilledSparklesIcon,
   TvIcon as FilledTvIcon,
   UsersIcon as FilledUsersIcon,
@@ -91,6 +94,13 @@ const MobileMenu = ({
       svgIcon: <TvIcon className="h-6 w-6" />,
       svgIconSelected: <FilledTvIcon className="h-6 w-6" />,
       activeRegExp: /^\/discover\/tv$/,
+    },
+    {
+      href: '/discover/collections',
+      content: intl.formatMessage(menuMessages.browsecollections),
+      svgIcon: <RectangleStackIcon className="h-6 w-6" />,
+      svgIconSelected: <FilledRectangleStackIcon className="h-6 w-6" />,
+      activeRegExp: /^\/(discover\/collections|collection\/)/,
     },
     {
       href: '/requests',
@@ -179,7 +189,7 @@ const MobileMenu = ({
         leave="transition duration-500"
         leaveFrom="opacity-100 -translate-y-full"
         leaveTo="opacity-0 translate-y-0"
-        className="absolute left-0 right-0 top-0 flex w-full -translate-y-full flex-col space-y-6 border-t border-gray-600 bg-gray-900/90 px-6 py-6 font-semibold text-gray-100 backdrop-blur"
+        className="absolute left-0 right-0 top-0 flex max-h-[75vh] w-full -translate-y-full flex-col space-y-5 overflow-y-auto border-t border-gray-600 bg-gray-900/95 px-6 py-6 font-semibold text-gray-100 backdrop-blur"
       >
         {filteredLinks.map((link) => {
           const isActive = router.pathname.match(link.activeRegExp);
@@ -224,12 +234,15 @@ const MobileMenu = ({
             </Link>
           );
         })}
+        <div className="border-t border-gray-700 pt-4">
+          <div className="-mx-4">
+            <ReleaseFilterToggle />
+          </div>
+        </div>
       </Transition>
       <div className="padding-bottom-safe border-t border-gray-600 bg-gray-800/90 backdrop-blur">
         <div className="flex h-full items-center justify-between px-6 py-4 text-gray-100">
-          {filteredLinks
-            .slice(0, filteredLinks.length === 5 ? 5 : 4)
-            .map((link) => {
+          {filteredLinks.slice(0, 4).map((link) => {
               const isActive =
                 router.pathname.match(link.activeRegExp) && !isOpen;
               return (
@@ -268,20 +281,19 @@ const MobileMenu = ({
                 </Link>
               );
             })}
-          {filteredLinks.length > 4 && filteredLinks.length !== 5 && (
-            <button
-              className={`flex flex-col items-center space-y-1 ${
-                isOpen ? 'text-indigo-500' : ''
-              }`}
-              onClick={() => toggle()}
-            >
-              {isOpen ? (
-                <XMarkIcon className="h-6 w-6" />
-              ) : (
-                <EllipsisHorizontalIcon className="h-6 w-6" />
-              )}
-            </button>
-          )}
+          <button
+            className={`flex flex-col items-center space-y-1 ${
+              isOpen ? 'text-indigo-500' : ''
+            }`}
+            onClick={() => toggle()}
+            aria-label="More menu and release filters"
+          >
+            {isOpen ? (
+              <XMarkIcon className="h-6 w-6" />
+            ) : (
+              <EllipsisHorizontalIcon className="h-6 w-6" />
+            )}
+          </button>
         </div>
       </div>
     </div>
