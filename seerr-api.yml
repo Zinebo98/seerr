@@ -5534,6 +5534,106 @@ paths:
           schema:
             type: string
             example: en
+        - in: query
+          name: mediaType
+          schema:
+            type: string
+            enum:
+              - all
+              - movie
+              - tv
+        - in: query
+          name: sortBy
+          schema:
+            type: string
+        - in: query
+          name: genre
+          schema:
+            type: string
+        - in: query
+          name: primaryReleaseDateGte
+          schema:
+            type: string
+        - in: query
+          name: primaryReleaseDateLte
+          schema:
+            type: string
+        - in: query
+          name: firstAirDateGte
+          schema:
+            type: string
+        - in: query
+          name: firstAirDateLte
+          schema:
+            type: string
+        - in: query
+          name: voteAverageGte
+          schema:
+            type: string
+        - in: query
+          name: voteAverageLte
+          schema:
+            type: string
+        - in: query
+          name: voteCountGte
+          schema:
+            type: string
+        - in: query
+          name: voteCountLte
+          schema:
+            type: string
+        - in: query
+          name: rf
+          schema:
+            type: string
+        - in: query
+          name: keywords
+          schema:
+            type: string
+        - in: query
+          name: excludeKeywords
+          schema:
+            type: string
+        - in: query
+          name: withRuntimeGte
+          schema:
+            type: string
+        - in: query
+          name: withRuntimeLte
+          schema:
+            type: string
+        - in: query
+          name: watchProviders
+          schema:
+            type: string
+        - in: query
+          name: watchRegion
+          schema:
+            type: string
+        - in: query
+          name: status
+          schema:
+            type: string
+        - in: query
+          name: studio
+          schema:
+            type: string
+        - in: query
+          name: certification
+          schema:
+            type: string
+        - in: query
+          name: certificationGte
+          schema:
+            type: string
+        - in: query
+          name: certificationLte
+          schema:
+            type: string
+        - in: query
+          name: certificationCountry
+          schema:
+            type: string
       responses:
         '200':
           description: Results
