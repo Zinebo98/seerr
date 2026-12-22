@@ -68,10 +68,11 @@ const useDiscover = <
   const { addToast } = useToasts();
   const intl = useIntl();
   const usesReleaseFilter =
-    endpoint.startsWith('/api/v1/discover/') &&
-    !endpoint.includes('/upcoming') &&
-    !endpoint.includes('/collections') &&
-    !endpoint.includes('/watchlist');
+    (endpoint.startsWith('/api/v1/discover/') &&
+      !endpoint.includes('/upcoming') &&
+      !endpoint.includes('/collections') &&
+      !endpoint.includes('/watchlist')) ||
+    endpoint === '/api/v1/search';
   const { data, error, size, setSize, isValidating, mutate } = useSWRInfinite<
     BaseSearchResult<T> & S
   >(

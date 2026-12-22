@@ -257,3 +257,64 @@ export function mapMovieSortToTv(sortBy?: string): string | undefined {
       return sortBy;
   }
 }
+
+// Map major TV/Streaming networks to their TMDB Movie watch providers or production companies
+export const NETWORK_MOVIE_SOURCES: Record<
+  number,
+  { watchProviders?: string; studio?: string }
+> = {
+  213: { watchProviders: '8' }, // Netflix
+  2739: { watchProviders: '337' }, // Disney+
+  1024: { watchProviders: '9' }, // Prime Video
+  2552: { watchProviders: '350' }, // Apple TV+
+  453: { watchProviders: '15' }, // Hulu
+  49: { watchProviders: '1899' }, // HBO -> HBO Max
+  3186: { watchProviders: '1899' }, // Max -> HBO Max
+  4353: { watchProviders: '520' }, // Discovery+
+  174: { watchProviders: '526' }, // AMC -> AMC+
+  318: { watchProviders: '43' }, // Starz
+  4330: { watchProviders: '2303|2616|531' }, // Paramount+
+  3353: { watchProviders: '386|387' }, // Peacock
+  359: { watchProviders: '289' }, // Cinemax
+  80: { watchProviders: '318' }, // Adult Swim
+  4: { studio: '288' }, // BBC One -> BBC Film
+  13: { studio: '2348' }, // Nickelodeon -> Nickelodeon Movies
+  56: { studio: '7899' }, // Cartoon Network -> Cartoon Network Studios
+  67: { studio: '4343' }, // Showtime
+};
+
+const TV_TO_MOVIE_GENRE: Record<string, string> = {
+  '10759': '28,12', // Action & Adventure -> Action, Adventure
+  '10765': '878,14', // Sci-Fi & Fantasy -> Sci-Fi, Fantasy
+  '10768': '10752', // War & Politics -> War
+};
+
+export function mapTvGenresToMovie(genreCsv?: string): string | undefined {
+  if (!genreCsv) return undefined;
+  const mapped = Array.from(
+    new Set(
+      genreCsv
+        .split(',')
+        .map((g) => g.trim())
+        .filter(Boolean)
+        .flatMap((g) => (TV_TO_MOVIE_GENRE[g] ? TV_TO_MOVIE_GENRE[g].split(',') : [g]))
+    )
+  );
+  return mapped.length ? mapped.join(',') : undefined;
+}
+
+export function mapTvSortToMovie(sortBy?: string): string | undefined {
+  if (!sortBy) return undefined;
+  switch (sortBy) {
+    case 'first_air_date.desc':
+      return 'release_date.desc';
+    case 'first_air_date.asc':
+      return 'release_date.asc';
+    case 'original_name.desc':
+      return 'original_title.desc';
+    case 'original_name.asc':
+      return 'original_title.asc';
+    default:
+      return sortBy;
+  }
+}

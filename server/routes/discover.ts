@@ -21,6 +21,9 @@ import {
   getTodayYMD,
   mapMovieGenresToTv,
   mapMovieSortToTv,
+  mapTvGenresToMovie,
+  mapTvSortToMovie,
+  NETWORK_MOVIE_SOURCES,
   setNoCacheDiscoverHeaders,
   STUDIO_TV_COMPANIES,
 } from '@server/lib/releaseFilter';
@@ -856,50 +859,247 @@ discoverRoutes.get<{ genreId: string }>(
 discoverRoutes.get<{ networkId: string }>(
   '/tv/network/:networkId',
   async (req, res, next) => {
-    const tmdb = new TheMovieDb();
+    const tmdb = createTmdbWithRegionLanguage(req.user);
 
     try {
-      const network = await tmdb.getNetwork(Number(req.params.networkId));
+      const networkIdNum = Number(req.params.networkId);
+      const network = await tmdb.getNetwork(networkIdNum);
+      const query = TvApiQuerySchema.parse(req.query);
+      const mediaTypeParam = (
+        typeof req.query.mediaType === 'string' ? req.query.mediaType : 'all'
+      ) as 'all' | 'movie' | 'tv';
+      const mediaType: 'all' | 'movie' | 'tv' =
+        mediaTypeParam === 'movie' || mediaTypeParam === 'tv'
+          ? mediaTypeParam
+          : 'all';
 
-      const data = await tmdb.getDiscoverTv({
-        page: Number(req.query.page),
-        language: (req.query.language as string) ?? req.locale,
-        network: Number(req.params.networkId),
+      const pageNum = Number(query.page) || 1;
+      const releaseFilter = getReleaseFilterFromRequest(req);
+      const rawDateGte = query.firstAirDateGte || query.primaryReleaseDateGte;
+      const rawDateLte = query.firstAirDateLte || query.primaryReleaseDateLte;
+      const explicitGte = rawDateGte
+        ? new Date(rawDateGte).toISOString().split('T')[0]
+        : undefined;
+      const explicitLte = rawDateLte
+        ? new Date(rawDateLte).toISOString().split('T')[0]
+        : undefined;
+
+      const tvLte =
+        explicitLte ??
+        (!releaseFilter.showUnreleased ? getTodayYMD() : undefined);
+
+      const releaseParams = buildMovieReleaseParams(releaseFilter, {
+        primaryReleaseDateGte: explicitGte,
+        primaryReleaseDateLte: explicitLte,
       });
 
-      const media = await Media.getRelatedMedia(
-        req.user,
-        data.results.map((result) => ({
-          tmdbId: result.id,
-          mediaType: MediaType.TV,
-        })),
-        { includeActiveRequest: true }
+      const movieSource = NETWORK_MOVIE_SOURCES[networkIdNum];
+
+      const fetchTv = () =>
+        tmdb.getDiscoverTv({
+          page: pageNum,
+          sortBy: query.sortBy,
+          language: req.locale ?? query.language,
+          originalLanguage: query.language,
+          genre: query.genre,
+          network: networkIdNum,
+          firstAirDateGte: explicitGte,
+          firstAirDateLte: tvLte,
+          keywords: query.keywords,
+          excludeKeywords: query.excludeKeywords,
+          withRuntimeGte: query.withRuntimeGte,
+          withRuntimeLte: query.withRuntimeLte,
+          voteAverageGte: query.voteAverageGte,
+          voteAverageLte: query.voteAverageLte,
+          voteCountGte: query.voteCountGte,
+          voteCountLte: query.voteCountLte,
+          watchProviders: query.watchProviders,
+          watchRegion: query.watchRegion,
+          status: query.status,
+        });
+
+      const fetchMovies = (): ReturnType<TheMovieDb['getDiscoverMovies']> => {
+        if (!movieSource) {
+          return Promise.resolve({
+            page: pageNum,
+            total_pages: 0,
+            total_results: 0,
+            results: [],
+          });
+        }
+        return tmdb.getDiscoverMovies({
+          page: pageNum,
+          sortBy: mapTvSortToMovie(query.sortBy) as
+            | (typeof MovieSortOptionsIterable)[number]
+            | undefined,
+          language: req.locale ?? query.language,
+          originalLanguage: query.language,
+          genre: mapTvGenresToMovie(query.genre),
+          studio: movieSource.studio ?? query.studio,
+          watchProviders: movieSource.watchProviders ?? query.watchProviders,
+          watchRegion: movieSource.watchProviders
+            ? query.watchRegion || 'US'
+            : query.watchRegion,
+          primaryReleaseDateLte:
+            explicitLte ?? releaseParams.primaryReleaseDateLte,
+          primaryReleaseDateGte:
+            explicitGte ?? releaseParams.primaryReleaseDateGte,
+          releaseDateGte: releaseParams.releaseDateGte,
+          releaseDateLte: releaseParams.releaseDateLte,
+          withReleaseType: releaseParams.withReleaseType,
+          keywords: query.keywords,
+          excludeKeywords: query.excludeKeywords,
+          withRuntimeGte: query.withRuntimeGte,
+          withRuntimeLte: query.withRuntimeLte,
+          voteAverageGte: query.voteAverageGte,
+          voteAverageLte: query.voteAverageLte,
+          voteCountGte: query.voteCountGte,
+          voteCountLte: query.voteCountLte,
+        });
+      };
+
+      if (mediaType === 'tv') {
+        const data = await fetchTv();
+        const media = await Media.getRelatedMedia(
+          req.user,
+          data.results.map((result) => ({
+            tmdbId: result.id,
+            mediaType: MediaType.TV,
+          })),
+          { includeActiveRequest: true }
+        );
+
+        return res.status(200).json({
+          page: data.page,
+          totalPages: data.total_pages,
+          totalResults: data.total_results,
+          network: mapNetwork(network),
+          results: data.results.map((result) =>
+            mapTvResult(
+              result,
+              media.find(
+                (med) =>
+                  med.tmdbId === result.id && med.mediaType === MediaType.TV
+              )
+            )
+          ),
+        });
+      }
+
+      if (mediaType === 'movie') {
+        const data = await fetchMovies();
+        const media = await Media.getRelatedMedia(
+          req.user,
+          data.results.map((result) => ({
+            tmdbId: result.id,
+            mediaType: MediaType.MOVIE,
+          })),
+          { includeActiveRequest: true }
+        );
+
+        return res.status(200).json({
+          page: data.page,
+          totalPages: data.total_pages,
+          totalResults: data.total_results,
+          network: mapNetwork(network),
+          results: data.results.map((result) =>
+            mapMovieResult(
+              result,
+              media.find(
+                (med) =>
+                  med.tmdbId === result.id && med.mediaType === MediaType.MOVIE
+              )
+            )
+          ),
+        });
+      }
+
+      // mediaType === 'all': fetch both Series and Movies in parallel & merge
+      const [tvData, movieData] = await Promise.all([fetchTv(), fetchMovies()]);
+      const [tvMedia, movieMedia] = await Promise.all([
+        Media.getRelatedMedia(
+          req.user,
+          tvData.results.map((r) => ({
+            tmdbId: r.id,
+            mediaType: MediaType.TV,
+          })),
+          { includeActiveRequest: true }
+        ),
+        Media.getRelatedMedia(
+          req.user,
+          movieData.results.map((r) => ({
+            tmdbId: r.id,
+            mediaType: MediaType.MOVIE,
+          })),
+          { includeActiveRequest: true }
+        ),
+      ]);
+
+      const mappedTv = tvData.results.map((result) =>
+        mapTvResult(
+          result,
+          tvMedia.find(
+            (med) => med.tmdbId === result.id && med.mediaType === MediaType.TV
+          )
+        )
+      );
+      const mappedMovies = movieData.results.map((result) =>
+        mapMovieResult(
+          result,
+          movieMedia.find(
+            (med) =>
+              med.tmdbId === result.id && med.mediaType === MediaType.MOVIE
+          )
+        )
       );
 
+      const combined = [...mappedTv, ...mappedMovies];
+      const sortOpt = query.sortBy ?? 'popularity.desc';
+      combined.sort((a, b) => {
+        if (sortOpt === 'popularity.asc') return a.popularity - b.popularity;
+        if (sortOpt === 'vote_average.desc')
+          return b.voteAverage - a.voteAverage;
+        if (sortOpt === 'vote_average.asc')
+          return a.voteAverage - b.voteAverage;
+        if (sortOpt === 'first_air_date.desc') {
+          const da = a.mediaType === 'movie' ? a.releaseDate : a.firstAirDate;
+          const db = b.mediaType === 'movie' ? b.releaseDate : b.firstAirDate;
+          return (db || '').localeCompare(da || '');
+        }
+        if (sortOpt === 'first_air_date.asc') {
+          const da = a.mediaType === 'movie' ? a.releaseDate : a.firstAirDate;
+          const db = b.mediaType === 'movie' ? b.releaseDate : b.firstAirDate;
+          return (da || '9999').localeCompare(db || '9999');
+        }
+        if (sortOpt === 'original_name.asc') {
+          const ta = a.mediaType === 'movie' ? a.title : a.name;
+          const tb = b.mediaType === 'movie' ? b.title : b.name;
+          return (ta || '').localeCompare(tb || '');
+        }
+        if (sortOpt === 'original_name.desc') {
+          const ta = a.mediaType === 'movie' ? a.title : a.name;
+          const tb = b.mediaType === 'movie' ? b.title : b.name;
+          return (tb || '').localeCompare(ta || '');
+        }
+        return b.popularity - a.popularity;
+      });
+
       return res.status(200).json({
-        page: data.page,
-        totalPages: data.total_pages,
-        totalResults: data.total_results,
+        page: pageNum,
+        totalPages: Math.max(tvData.total_pages, movieData.total_pages),
+        totalResults: tvData.total_results + movieData.total_results,
         network: mapNetwork(network),
-        results: data.results.map((result) =>
-          mapTvResult(
-            result,
-            media.find(
-              (med) =>
-                med.tmdbId === result.id && med.mediaType === MediaType.TV
-            )
-          )
-        ),
+        results: combined,
       });
     } catch (e) {
-      logger.debug('Something went wrong retrieving series by network', {
+      logger.debug('Something went wrong retrieving media by network', {
         label: 'API',
         errorMessage: e.message,
         networkId: req.params.networkId,
       });
       return next({
         status: 500,
-        message: 'Unable to retrieve series by network.',
+        message: 'Unable to retrieve media by network.',
       });
     }
   }
