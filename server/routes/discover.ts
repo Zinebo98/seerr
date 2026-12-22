@@ -915,7 +915,7 @@ discoverRoutes.get<{ networkId: string }>(
           voteCountLte: query.voteCountLte,
           watchProviders: query.watchProviders,
           watchRegion: query.watchRegion,
-          status: query.status,
+          withStatus: query.status,
         });
 
       const fetchMovies = (): ReturnType<TheMovieDb['getDiscoverMovies']> => {
