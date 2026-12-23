@@ -12,6 +12,10 @@ import { Permission } from '@server/lib/permissions';
 import { getSettings } from '@server/lib/settings';
 import logger from '@server/logger';
 import { DbAwareColumn, resolveDbType } from '@server/utils/DbColumnHelper';
+import {
+  normalizeEpisodeRanges,
+  setPendingEpisodeRanges,
+} from '@server/utils/episodeRangeStore';
 import requestLock, {
   mediaKey,
   mediaLock,
@@ -431,8 +435,23 @@ export class MediaRequest {
         ];
       }
 
+      const normalizedRanges = normalizeEpisodeRanges(
+        requestBody.episodeRanges
+      );
+
+      // Seasons that are fully AVAILABLE should not be re-requested even with a range
+      const fullyAvailableSeasons = (media.seasons ?? [])
+        .filter(
+          (season) =>
+            season[requestBody.is4k ? 'status4k' : 'status'] ===
+            MediaStatus.AVAILABLE
+        )
+        .map((season) => season.seasonNumber);
+
       const finalSeasons = requestedSeasons.filter(
-        (rs) => !existingSeasons.includes(rs)
+        (rs) =>
+          !existingSeasons.includes(rs) ||
+          (!!normalizedRanges?.[rs] && !fullyAvailableSeasons.includes(rs))
       );
 
       if (finalSeasons.length === 0) {
@@ -446,6 +465,10 @@ export class MediaRequest {
       }
 
       await mediaRepository.save(media);
+
+      if (normalizedRanges) {
+        setPendingEpisodeRanges(media.id, !!requestBody.is4k, normalizedRanges);
+      }
 
       const request = new MediaRequest({
         type: MediaType.TV,

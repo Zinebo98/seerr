@@ -6715,6 +6715,20 @@ paths:
                         minimum: 0
                     - type: string
                       enum: [all]
+                episodeRanges:
+                  type: object
+                  additionalProperties:
+                    type: object
+                    properties:
+                      start:
+                        type: number
+                        minimum: 1
+                      end:
+                        type: number
+                        minimum: 1
+                    required:
+                      - start
+                      - end
                 is4k:
                   type: boolean
                   example: false

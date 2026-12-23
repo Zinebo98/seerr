@@ -1,4 +1,5 @@
 import logger from '@server/logger';
+import type { EpisodeRangeMap } from '@server/utils/episodeRangeStore';
 import type { AxiosResponse } from 'axios';
 import ServarrBase from './base';
 
@@ -95,6 +96,7 @@ export interface AddSeriesOptions {
   profileId: number;
   languageProfileId?: number;
   seasons: number[];
+  episodeRanges?: EpisodeRangeMap;
   seasonFolder: boolean;
   rootFolderPath: string;
   tags?: number[];
@@ -211,6 +213,10 @@ class SonarrAPI extends ServarrBase<{
     try {
       const series = await this.getSeriesByTvdbId(options.tvdbid);
 
+      const hasEpisodeRanges =
+        !!options.episodeRanges &&
+        Object.keys(options.episodeRanges).length > 0;
+
       // If the series already exists, we will simply just update it
       if (series.id) {
         series.monitored = options.monitored ?? series.monitored;
@@ -235,36 +241,48 @@ class SonarrAPI extends ServarrBase<{
             series: newSeriesResponse.data,
           });
 
-          try {
-            const episodes = await this.getEpisodes(newSeriesResponse.data.id);
-            const episodeIdsToMonitor = episodes
-              .filter(
-                (ep) =>
-                  options.seasons.includes(ep.seasonNumber) && !ep.monitored
-              )
-              .map((ep) => ep.id);
-
-            if (episodeIdsToMonitor.length > 0) {
-              logger.debug(
-                'Re-monitoring unmonitored episodes for requested seasons.',
-                {
-                  label: 'Sonarr',
-                  seriesId: newSeriesResponse.data.id,
-                  episodeCount: episodeIdsToMonitor.length,
-                }
+          if (hasEpisodeRanges) {
+            await this.applyEpisodeRanges(
+              newSeriesResponse.data.id,
+              options.seasons,
+              options.episodeRanges!,
+              !!options.searchNow,
+              false
+            );
+          } else {
+            try {
+              const episodes = await this.getEpisodes(
+                newSeriesResponse.data.id
               );
-              await this.monitorEpisodes(episodeIdsToMonitor);
-            }
-          } catch (e) {
-            logger.warn('Failed to re-monitor episodes', {
-              label: 'Sonarr',
-              errorMessage: e.message,
-              seriesId: newSeriesResponse.data.id,
-            });
-          }
+              const episodeIdsToMonitor = episodes
+                .filter(
+                  (ep) =>
+                    options.seasons.includes(ep.seasonNumber) && !ep.monitored
+                )
+                .map((ep) => ep.id);
 
-          if (options.searchNow) {
-            this.searchSeries(newSeriesResponse.data.id);
+              if (episodeIdsToMonitor.length > 0) {
+                logger.debug(
+                  'Re-monitoring unmonitored episodes for requested seasons.',
+                  {
+                    label: 'Sonarr',
+                    seriesId: newSeriesResponse.data.id,
+                    episodeCount: episodeIdsToMonitor.length,
+                  }
+                );
+                await this.monitorEpisodes(episodeIdsToMonitor);
+              }
+            } catch (e) {
+              logger.warn('Failed to re-monitor episodes', {
+                label: 'Sonarr',
+                errorMessage: e.message,
+                seriesId: newSeriesResponse.data.id,
+              });
+            }
+
+            if (options.searchNow) {
+              this.searchSeries(newSeriesResponse.data.id);
+            }
           }
 
           return newSeriesResponse.data;
@@ -300,7 +318,9 @@ class SonarrAPI extends ServarrBase<{
           seriesType: options.seriesType,
           addOptions: {
             ignoreEpisodesWithFiles: true,
-            searchForMissingEpisodes: options.searchNow,
+            searchForMissingEpisodes: hasEpisodeRanges
+              ? false
+              : options.searchNow,
           },
         } as Partial<SonarrSeries>
       );
@@ -311,6 +331,16 @@ class SonarrAPI extends ServarrBase<{
           label: 'Sonarr',
           series: createdSeriesResponse.data,
         });
+
+        if (hasEpisodeRanges) {
+          await this.applyEpisodeRanges(
+            createdSeriesResponse.data.id,
+            options.seasons,
+            options.episodeRanges!,
+            !!options.searchNow,
+            true
+          );
+        }
       } else {
         logger.error('Failed to add series to Sonarr', {
           label: 'Sonarr',
@@ -389,19 +419,129 @@ class SonarrAPI extends ServarrBase<{
     }
   }
 
-  public async monitorEpisodes(episodeIds: number[]): Promise<void> {
+  public async monitorEpisodes(
+    episodeIds: number[],
+    monitored = true
+  ): Promise<void> {
+    if (episodeIds.length === 0) {
+      return;
+    }
     try {
       await this.axios.put('/episode/monitor', {
         episodeIds,
-        monitored: true,
+        monitored,
       });
     } catch (e) {
-      logger.error('Failed to monitor episodes', {
+      logger.error('Failed to update episode monitoring', {
         label: 'Sonarr API',
         errorMessage: e.message,
         episodeIds,
+        monitored,
       });
       throw new Error('Failed to monitor episodes', { cause: e });
+    }
+  }
+
+  public async searchEpisodes(episodeIds: number[]): Promise<void> {
+    if (episodeIds.length === 0) {
+      return;
+    }
+    logger.info('Executing targeted episode search command.', {
+      label: 'Sonarr API',
+      episodeCount: episodeIds.length,
+    });
+    try {
+      await this.runCommand('EpisodeSearch', { episodeIds });
+    } catch (e) {
+      logger.error('Failed to execute Sonarr episode search.', {
+        label: 'Sonarr API',
+        errorMessage: e.message,
+        episodeCount: episodeIds.length,
+      });
+    }
+  }
+
+  private async applyEpisodeRanges(
+    seriesId: number,
+    requestedSeasons: number[],
+    episodeRanges: EpisodeRangeMap,
+    searchNow: boolean,
+    isNewSeries: boolean
+  ): Promise<void> {
+    try {
+      let episodes: EpisodeResult[] = [];
+      for (let attempt = 0; attempt < 5; attempt++) {
+        episodes = await this.getEpisodes(seriesId);
+        if (episodes.length > 0) {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+
+      if (episodes.length === 0) {
+        logger.warn('Sonarr returned no episodes yet for range monitoring', {
+          label: 'Sonarr API',
+          seriesId,
+        });
+        return;
+      }
+
+      const toMonitor: number[] = [];
+      const toUnmonitor: number[] = [];
+      const toSearch: number[] = [];
+
+      for (const ep of episodes) {
+        if (!requestedSeasons.includes(ep.seasonNumber)) {
+          continue;
+        }
+        const range = episodeRanges[ep.seasonNumber];
+        if (range) {
+          const inRange =
+            ep.episodeNumber >= range.start && ep.episodeNumber <= range.end;
+          if (inRange) {
+            if (!ep.monitored) {
+              toMonitor.push(ep.id);
+            }
+            if (!ep.hasFile) {
+              toSearch.push(ep.id);
+            }
+          } else if (isNewSeries && ep.monitored) {
+            toUnmonitor.push(ep.id);
+          }
+        } else {
+          if (!ep.monitored) {
+            toMonitor.push(ep.id);
+          }
+          if (!ep.hasFile) {
+            toSearch.push(ep.id);
+          }
+        }
+      }
+
+      if (toUnmonitor.length > 0) {
+        await this.monitorEpisodes(toUnmonitor, false);
+      }
+      if (toMonitor.length > 0) {
+        await this.monitorEpisodes(toMonitor, true);
+      }
+
+      logger.info('Applied episode ranges in Sonarr.', {
+        label: 'Sonarr API',
+        seriesId,
+        monitored: toMonitor.length,
+        unmonitored: toUnmonitor.length,
+        searching: searchNow ? toSearch.length : 0,
+      });
+
+      if (searchNow && toSearch.length > 0) {
+        await this.searchEpisodes(toSearch);
+      }
+    } catch (e) {
+      logger.error('Failed to apply episode ranges in Sonarr.', {
+        label: 'Sonarr API',
+        seriesId,
+        errorMessage: e.message,
+      });
     }
   }
 

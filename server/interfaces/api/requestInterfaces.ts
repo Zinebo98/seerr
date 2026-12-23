@@ -1,5 +1,6 @@
 import type { MediaType } from '@server/constants/media';
 import type { MediaRequest } from '@server/entity/MediaRequest';
+import type { EpisodeRange } from '@server/utils/episodeRangeStore';
 import type { NonFunctionProperties, PaginatedResponse } from './common';
 
 export interface RequestResultsResponse extends PaginatedResponse {
@@ -18,6 +19,7 @@ export type MediaRequestBody = {
   mediaId: number;
   tvdbId?: number;
   seasons?: number[] | 'all';
+  episodeRanges?: Record<string, EpisodeRange>;
   is4k?: boolean;
   serverId?: number;
   profileId?: number;

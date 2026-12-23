@@ -82,6 +82,9 @@ const TvRequestModal = ({
   const [selectedSeasons, setSelectedSeasons] = useState<number[]>(
     editRequest ? editingSeasons : []
   );
+  const [episodeRanges, setEpisodeRanges] = useState<
+    Record<number, { start: number; end: number }>
+  >({});
   const intl = useIntl();
   const { user, hasPermission } = useUser();
   const [searchModal, setSearchModal] = useState<{
@@ -205,6 +208,29 @@ const TvRequestModal = ({
           tags: requestOverrides.tags,
         };
       }
+      const seasonsToRequest = settings.currentSettings.partialRequestsEnabled
+        ? selectedSeasons.sort((a, b) => a - b)
+        : getAllSeasons().filter(
+            (season) => !getAllRequestedSeasons().includes(season)
+          );
+
+      const filteredEpisodeRanges: Record<
+        string,
+        { start: number; end: number }
+      > = {};
+      for (const sn of seasonsToRequest) {
+        const range = episodeRanges[sn];
+        if (range) {
+          filteredEpisodeRanges[String(sn)] = {
+            start: Math.max(1, Math.floor(range.start)),
+            end: Math.max(
+              Math.max(1, Math.floor(range.start)),
+              Math.floor(range.end)
+            ),
+          };
+        }
+      }
+
       const response = await axios.post<MediaRequest | { message: string }>(
         '/api/v1/request',
         {
@@ -213,11 +239,10 @@ const TvRequestModal = ({
           mediaType: 'tv',
           is4k,
           ignoreQuota: requestOverrides?.ignoreQuota,
-          seasons: settings.currentSettings.partialRequestsEnabled
-            ? selectedSeasons.sort((a, b) => a - b)
-            : getAllSeasons().filter(
-                (season) => !getAllRequestedSeasons().includes(season)
-              ),
+          seasons: seasonsToRequest,
+          ...(Object.keys(filteredEpisodeRanges).length > 0
+            ? { episodeRanges: filteredEpisodeRanges }
+            : {}),
           ...overrideParams,
         }
       );
@@ -318,8 +343,69 @@ const TvRequestModal = ({
       setSelectedSeasons((seasons) =>
         seasons.filter((sn) => sn !== seasonNumber)
       );
+      setEpisodeRanges((prev) => {
+        if (!(seasonNumber in prev)) return prev;
+        const next = { ...prev };
+        delete next[seasonNumber];
+        return next;
+      });
     } else {
       setSelectedSeasons((seasons) => [...seasons, seasonNumber]);
+    }
+  };
+
+  const enableEpisodeRange = (
+    seasonNumber: number,
+    episodeCount: number,
+    defaultEnd?: number
+  ): void => {
+    if (!selectedSeasons.includes(seasonNumber)) {
+      setSelectedSeasons((seasons) => [...seasons, seasonNumber]);
+    }
+    const end = Math.min(episodeCount, defaultEnd ?? Math.min(5, episodeCount));
+    setEpisodeRanges((prev) => ({
+      ...prev,
+      [seasonNumber]: { start: 1, end },
+    }));
+  };
+
+  const updateEpisodeRange = (
+    seasonNumber: number,
+    episodeCount: number,
+    field: 'start' | 'end',
+    rawValue: string
+  ): void => {
+    const parsed = parseInt(rawValue, 10);
+    if (Number.isNaN(parsed)) return;
+    const clamped = Math.max(1, Math.min(episodeCount, parsed));
+    setEpisodeRanges((prev) => {
+      const cur = prev[seasonNumber] ?? { start: 1, end: episodeCount };
+      if (field === 'start') {
+        return {
+          ...prev,
+          [seasonNumber]: { start: clamped, end: Math.max(clamped, cur.end) },
+        };
+      }
+      return {
+        ...prev,
+        [seasonNumber]: { start: Math.min(cur.start, clamped), end: clamped },
+      };
+    });
+  };
+
+  const clearEpisodeRange = (
+    seasonNumber: number,
+    wasAlreadyRequested: boolean
+  ): void => {
+    setEpisodeRanges((prev) => {
+      const next = { ...prev };
+      delete next[seasonNumber];
+      return next;
+    });
+    if (wasAlreadyRequested) {
+      setSelectedSeasons((seasons) =>
+        seasons.filter((sn) => sn !== seasonNumber)
+      );
     }
   };
 
@@ -438,7 +524,8 @@ const TvRequestModal = ({
             : hasPermission(Permission.MANAGE_REQUESTS)
               ? intl.formatMessage(messages.approve)
               : intl.formatMessage(messages.edit)
-          : unrequestedSeasons.length === 0
+          : unrequestedSeasons.length === 0 &&
+              Object.keys(episodeRanges).length === 0
             ? intl.formatMessage(messages.alreadyrequested)
             : !settings.currentSettings.partialRequestsEnabled
               ? intl.formatMessage(
@@ -461,7 +548,8 @@ const TvRequestModal = ({
               unrequestedSeasons.length > quota.tv.limit &&
               !requestOverrides?.ignoreQuota
             ? true
-            : unrequestedSeasons.length === 0 ||
+            : (unrequestedSeasons.length === 0 &&
+                Object.keys(episodeRanges).length === 0) ||
               (settings.currentSettings.partialRequestsEnabled &&
                 selectedSeasons.length === 0)
       }
@@ -684,7 +772,120 @@ const TvRequestModal = ({
                                 })}
                           </td>
                           <td className="whitespace-nowrap px-5 py-4 text-sm leading-5 text-gray-200 md:px-6">
-                            {season.episodeCount}
+                            {(() => {
+                              const activeRange =
+                                episodeRanges[season.seasonNumber];
+                              const isFullyAvailable =
+                                mediaSeason?.[is4k ? 'status4k' : 'status'] ===
+                                MediaStatus.AVAILABLE;
+                              const isAlreadyRequested =
+                                getAllRequestedSeasons().includes(
+                                  season.seasonNumber
+                                );
+                              const canPickRange =
+                                !editRequest &&
+                                settings.currentSettings
+                                  .partialRequestsEnabled &&
+                                season.episodeCount > 1 &&
+                                !isFullyAvailable;
+
+                              if (activeRange) {
+                                return (
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-xs text-gray-400">
+                                      Ep
+                                    </span>
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={season.episodeCount}
+                                      value={activeRange.start}
+                                      onChange={(e) =>
+                                        updateEpisodeRange(
+                                          season.seasonNumber,
+                                          season.episodeCount,
+                                          'start',
+                                          e.target.value
+                                        )
+                                      }
+                                      className="w-14 rounded border border-gray-600 bg-gray-800 px-1.5 py-0.5 text-center text-xs text-white focus:border-indigo-500 focus:outline-none"
+                                    />
+                                    <span className="text-xs text-gray-400">
+                                      –
+                                    </span>
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={season.episodeCount}
+                                      value={activeRange.end}
+                                      onChange={(e) =>
+                                        updateEpisodeRange(
+                                          season.seasonNumber,
+                                          season.episodeCount,
+                                          'end',
+                                          e.target.value
+                                        )
+                                      }
+                                      className="w-14 rounded border border-gray-600 bg-gray-800 px-1.5 py-0.5 text-center text-xs text-white focus:border-indigo-500 focus:outline-none"
+                                    />
+                                    <span className="text-xs text-gray-400">
+                                      / {season.episodeCount}
+                                    </span>
+                                    {season.episodeCount > 20 && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          enableEpisodeRange(
+                                            season.seasonNumber,
+                                            season.episodeCount,
+                                            20
+                                          )
+                                        }
+                                        className="rounded bg-gray-700 px-1.5 py-0.5 text-xs text-gray-200 hover:bg-indigo-600"
+                                      >
+                                        1–20
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        clearEpisodeRange(
+                                          season.seasonNumber,
+                                          isAlreadyRequested
+                                        )
+                                      }
+                                      className="rounded bg-gray-700 px-1.5 py-0.5 text-xs text-gray-300 hover:bg-gray-600"
+                                    >
+                                      {isAlreadyRequested ? 'Cancel' : 'All'}
+                                    </button>
+                                  </div>
+                                );
+                              }
+
+                              return (
+                                <div className="flex items-center gap-2">
+                                  <span>{season.episodeCount}</span>
+                                  {canPickRange &&
+                                    (isSelectedSeason(season.seasonNumber) ||
+                                      isAlreadyRequested) && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          enableEpisodeRange(
+                                            season.seasonNumber,
+                                            season.episodeCount
+                                          )
+                                        }
+                                        className="rounded border border-indigo-500/50 bg-indigo-500/20 px-2 py-0.5 text-xs font-medium text-indigo-200 transition hover:bg-indigo-500/40"
+                                      >
+                                        {isAlreadyRequested
+                                          ? '+ Ep Range'
+                                          : 'Range'}
+                                      </button>
+                                    )}
+                                </div>
+                              );
+                            })()}
                           </td>
                           <td className="whitespace-nowrap py-4 pr-2 text-sm leading-5 text-gray-200 md:px-6">
                             {!seasonRequest && !mediaSeason && (
