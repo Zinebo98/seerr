@@ -61,6 +61,7 @@ interface RequestModalProps extends React.HTMLAttributes<HTMLDivElement> {
   onUpdating?: (isUpdating: boolean) => void;
   is4k?: boolean;
   editRequest?: NonFunctionProperties<MediaRequest>;
+  initialEpisode?: { seasonNumber: number; episodeNumber: number };
 }
 
 const TvRequestModal = ({
@@ -70,6 +71,7 @@ const TvRequestModal = ({
   onUpdating,
   editRequest,
   is4k = false,
+  initialEpisode,
 }: RequestModalProps) => {
   const settings = useSettings();
   const { addToast } = useToasts();
@@ -80,11 +82,24 @@ const TvRequestModal = ({
   const [requestOverrides, setRequestOverrides] =
     useState<RequestOverrides | null>(null);
   const [selectedSeasons, setSelectedSeasons] = useState<number[]>(
-    editRequest ? editingSeasons : []
+    editRequest
+      ? editingSeasons
+      : initialEpisode
+        ? [initialEpisode.seasonNumber]
+        : []
   );
   const [episodeRanges, setEpisodeRanges] = useState<
     Record<number, { start: number; end: number }>
-  >({});
+  >(
+    initialEpisode
+      ? {
+          [initialEpisode.seasonNumber]: {
+            start: initialEpisode.episodeNumber,
+            end: initialEpisode.episodeNumber,
+          },
+        }
+      : {}
+  );
   const intl = useIntl();
   const { user, hasPermission } = useUser();
   const [searchModal, setSearchModal] = useState<{
